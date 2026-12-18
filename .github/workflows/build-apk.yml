@@ -31,11 +31,10 @@ jobs:
           mkdir -p $SDK_DIR
           cd $SDK_DIR
           wget -q https://dl.google.com/android/repository/commandlinetools-linux-6514223_latest.zip
-          unzip -q commandlinetools-linux-6514223_latest.zip -d sdk-tools
+          unzip -q commandlinetools-linux-6514223_latest.zip
           rm commandlinetools-linux-6514223_latest.zip
           mkdir -p cmdline-tools/latest
-          mv sdk-tools/cmdline-tools/* cmdline-tools/latest/
-          rm -rf sdk-tools
+          mv cmdline-tools/* cmdline-tools/latest/
           yes "y" | cmdline-tools/latest/bin/sdkmanager --licenses
         env:
           ANDROID_SDK_ROOT: $HOME/android-sdk
