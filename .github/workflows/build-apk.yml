@@ -39,6 +39,12 @@ jobs:
         env:
           ANDROID_SDK_ROOT: $HOME/android-sdk
 
+      - name: Install Android NDK
+        run: |
+          $SDK_DIR/cmdline-tools/latest/bin/sdkmanager "ndk;28.0.11.1"
+        env:
+          ANDROID_SDK_ROOT: $HOME/android-sdk
+
       - name: Build APK
         run: |
           buildozer android debug
