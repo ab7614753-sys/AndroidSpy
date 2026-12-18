@@ -28,13 +28,20 @@ jobs:
       - name: Install Android SDK command line tools and accept licenses
         run: |
           SDK_DIR=$HOME/android-sdk
-          mkdir -p $SDK_DIR
+          mkdir -p $SDK_DIR/cmdline-tools/latest
           cd $SDK_DIR
           wget -q https://dl.google.com/android/repository/commandlinetools-linux-6514223_latest.zip
           unzip -q commandlinetools-linux-6514223_latest.zip -d tmp-sdk
           rm commandlinetools-linux-6514223_latest.zip
-          mkdir -p cmdline-tools/latest
-          mv tmp-sdk/cmdline-tools/* cmdline-tools/latest/
+          if [ -f tmp-sdk/cmdline-tools/bin/sdkmanager ]; then
+            mv tmp-sdk/cmdline-tools/* cmdline-tools/latest/
+          elif [ -f tmp-sdk/bin/sdkmanager ]; then
+            mv tmp-sdk/* cmdline-tools/latest/
+          else
+            echo "Unexpected SDK zip structure:"
+            find tmp-sdk -maxdepth 3
+            exit 1
+          fi
           rm -rf tmp-sdk
           yes "y" | cmdline-tools/latest/bin/sdkmanager --licenses
         env:
