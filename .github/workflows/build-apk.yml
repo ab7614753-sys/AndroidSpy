@@ -155,30 +155,69 @@ jobs:
         run: |
           set -euo pipefail
 
-          # buildozer clones kivy/python-for-android (master) itself, and it
-          # keeps an existing clone whose origin and branch already match. So
-          # clone it here first, because p4a has one bug we must work around:
-          # it uses a single venv for both architectures and runs
-          # `python -m venv venv` over that same venv for the second one. That
-          # reinstalls the hostpython's bundled pip on top of the pip the first
-          # architecture already upgraded, leaving a half-old, half-new pip
-          # that cannot import itself:
-          #   ImportError: cannot import name 'capture_logging'
-          #   from 'pip._internal.utils.logging'
-          # Upstream dropped this venv stage altogether in its develop branch.
-          # Recreating the venv cleanly for each architecture is the same fix,
-          # one line, and loses nothing: the modules are installed with
-          # --target into each architecture's own site-packages.
+          # buildozer clones kivy/python-for-android (master) itself and keeps an
+          # existing clone whose origin and branch already match, so clone it here
+          # first: p4a master has two bugs that break this build, and both are
+          # fixed in upstream's develop branch. Patch them, then compile the file
+          # so a bad patch fails here instead of 20 minutes into the build.
           p4a_dir="$PWD/.buildozer/android/platform/python-for-android"
           mkdir -p "$(dirname "$p4a_dir")"
           git clone --branch master --single-branch \
             https://github.com/kivy/python-for-android.git "$p4a_dir"
+
+          python3 - "$p4a_dir/pythonforandroid/build.py" <<'PATCH'
+          import sys
+
+          path = sys.argv[1]
+          src = open(path).read()
+
+          # 1. One venv is reused for both architectures. `python -m venv venv`
+          #    over the existing venv reinstalls the hostpython's bundled pip on
+          #    top of the pip the first architecture already upgraded, which
+          #    leaves a pip that cannot import itself:
+          #      ImportError: cannot import name 'capture_logging'
+          #    Recreate it cleanly per architecture instead.
+          venv_old = "shprint(host_python, '-m', 'venv', 'venv')"
+          venv_new = "shprint(host_python, '-m', 'venv', '--clear', 'venv')"
+          if venv_old in src:
+              src = src.replace(venv_old, venv_new)
+
+          # 2. The module resolver picks Android wheels using --platform, but the
+          #    pip install that follows does not pass the platform, so pip
+          #    rejects them:
+          #      ERROR: charset_normalizer-...-android_24_arm64_v8a.whl is not a
+          #      supported wheel on this platform.
+          #    Pass the same platform tags to the install, as develop does.
+          anchor = (
+              "            shprint(sh.bash, '-c', (\n"
+              "                \"venv/bin/pip \" +\n"
+          )
+          flags = (
+              "            _platform_flags = \" \".join(\n"
+              "                \"--platform={}\".format(t)\n"
+              "                for t in PyProjectRecipe.get_wheel_platform_tags(arch.arch, ctx)\n"
+              "            )\n"
+          )
+          install_old = "\"install -v --target '{0}'"
+          install_new = "\"install -v \" + _platform_flags + \" --target '{0}'"
+          if install_old in src and "_platform_flags" not in src:
+              src = src.replace(anchor, flags + anchor, 1)
+              src = src.replace(install_old, install_new, 1)
+
+          open(path, "w").write(src)
+          PATCH
+
           build_py="$p4a_dir/pythonforandroid/build.py"
-          sed -i "s/'-m', 'venv', 'venv')/'-m', 'venv', '--clear', 'venv')/" "$build_py"
-          if ! grep -qF "'-m', 'venv', '--clear', 'venv')" "$build_py"; then
+          python3 -m py_compile "$build_py"
+          grep -qF "'-m', 'venv', '--clear', 'venv'" "$build_py" || {
             echo "::error::python-for-android build.py changed; the per-architecture venv workaround no longer applies."
             exit 1
-          fi
+          }
+          grep -qF "_platform_flags" "$build_py" || {
+            echo "::error::python-for-android build.py changed; the wheel platform workaround no longer applies."
+            exit 1
+          }
+          echo "python-for-android patched: venv --clear per architecture, platform tags on module install."
 
           buildozer -v android debug
 
