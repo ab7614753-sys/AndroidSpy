@@ -25,6 +25,10 @@ jobs:
         run: |
           pip install buildozer
 
+      - name: Accept Android SDK licenses
+        run: |
+          yes "y" | sdkmanager --licenses
+
       - name: Build APK
         run: |
           buildozer android debug
