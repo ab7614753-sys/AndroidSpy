@@ -114,7 +114,7 @@ jobs:
             fi
             ARGS+=("$arg")
           done
-          exec "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "\${ARGS[@]}"
+          exec "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "${ARGS[@]}"
           WRAPPER
           chmod +x "$SDK_DIR/tools/bin/sdkmanager"
 
