@@ -19,15 +19,31 @@ jobs:
       - name: Install buildozer dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y git zip unzip openjdk-17-jdk python3-pip autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev cmake libffi-dev libssl-dev automake
+          sudo apt-get install -y git zip unzip openjdk-17-jdk python3-pip autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev cmake libffi-dev libssl-dev automake wget
 
       - name: Install buildozer
         run: |
           pip install buildozer
 
+      - name: Install Android SDK command line tools and accept licenses
+        run: |
+          SDK_DIR=$HOME/android-sdk
+          mkdir -p $SDK_DIR/cmdline-tools/latest
+          cd $SDK_DIR
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux-6514223_latest.zip
+          unzip -q commandlinetools-linux-6514223_latest.zip
+          mv cmdline-tools/* cmdline-tools/latest/
+          rmdir cmdline-tools
+          rm commandlinetools-linux-6514223_latest.zip
+          yes "y" | $SDK_DIR/cmdline-tools/latest/bin/sdkmanager --licenses
+        env:
+          ANDROID_SDK_ROOT: $HOME/android-sdk
+
       - name: Build APK
         run: |
           buildozer android debug
+        env:
+          ANDROID_SDK_ROOT: $HOME/android-sdk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
