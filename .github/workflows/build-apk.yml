@@ -89,14 +89,15 @@ jobs:
           fi
           chmod +x "$SDKMANAGER"
 
-          # Buildozer calls the legacy tools/bin/sdkmanager path.
-          # This wrapper executes the canonical launcher so its Java classpath
-          # is resolved relative to cmdline-tools/latest, not the legacy folder.
+          # Buildozer 1.6.0 normalizes preview versions like 38.0.0-rc2
+          # to 38.0.0rc2, then searches a directory that does not exist.
+          # Hide preview Build Tools entries so it selects a stable release.
           mkdir -p "$SDK_DIR/tools/bin"
           rm -f "$SDK_DIR/tools/bin/sdkmanager"
           cat > "$SDK_DIR/tools/bin/sdkmanager" <<'WRAPPER'
           #!/usr/bin/env bash
           set -euo pipefail
+
           SDK_ROOT="$ANDROID_SDK_ROOT"
           if [ -z "$SDK_ROOT" ]; then
             SDK_ROOT="$ANDROID_HOME"
@@ -105,29 +106,67 @@ jobs:
             echo "ANDROID_SDK_ROOT and ANDROID_HOME are both unset." >&2
             exit 1
           fi
-          # Buildozer/p4a drops the hyphen before rc in this package id.
-          # Android's repository uses the canonical form with the hyphen.
+
           ARGS=()
+          LIST_MODE=0
           for arg in "$@"; do
-            if [ "$arg" = "build-tools;38.0.0rc2" ]; then
-              arg="build-tools;38.0.0-rc2"
+            # Safety fallback: Buildozer must not request a preview package id.
+            if [ "$arg" = "build-tools;38.0.0rc2" ] || [ "$arg" = "build-tools;38.0.0-rc2" ]; then
+              arg="build-tools;37.0.0"
+            fi
+            if [ "$arg" = "--list" ]; then
+              LIST_MODE=1
             fi
             ARGS+=("$arg")
           done
-          exec "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "${ARGS[@]}"
+
+          REAL_SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ "$LIST_MODE" -eq 1 ]; then
+            "$REAL_SDKMANAGER" "${ARGS[@]}" | awk '
+              $1 ~ /^build-tools;/ && $1 ~ /-(rc|beta|alpha)[0-9]*$/ { next }
+              { print }
+            '
+          else
+            exec "$REAL_SDKMANAGER" "${ARGS[@]}"
+          fi
           WRAPPER
           chmod +x "$SDK_DIR/tools/bin/sdkmanager"
 
           # Test the exact legacy path Buildozer will execute.
           "$SDK_DIR/tools/bin/sdkmanager" --sdk_root="$SDK_DIR" --list \
             > "$WORK_DIR/sdkmanager-list.txt"
-          echo "Buildozer-compatible sdkmanager path passed."
+          if grep -Eq '^build-tools;[^ ]+-(rc|beta|alpha)' "$WORK_DIR/sdkmanager-list.txt"; then
+            echo "::error::Preview Build Tools packages were not filtered from Buildozer's package list."
+            exit 1
+          fi
+          if ! grep -q '^build-tools;37\.0\.0[[:space:]]' "$WORK_DIR/sdkmanager-list.txt"; then
+            echo "::error::Stable Build Tools 37.0.0 is not present in the SDK package list."
+            exit 1
+          fi
+          echo "Buildozer-compatible sdkmanager path and stable package filtering passed."
 
           "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses < <(yes)
           "$SDKMANAGER" --sdk_root="$SDK_DIR" --install \
             "platform-tools" \
             "ndk;28.2.13676358" \
-            "build-tools;38.0.0-rc2"
+            "build-tools;37.0.0"
+
+          # Verify AIDL at the exact path Buildozer 1.6.0 will calculate.
+          AIDL_PATH="$SDK_DIR/build-tools/37.0.0/aidl"
+          if [ ! -x "$AIDL_PATH" ]; then
+            echo "::error::AIDL is missing from stable Build Tools 37.0.0."
+            find "$SDK_DIR/build-tools" -maxdepth 3 -type f -name aidl -print || true
+            exit 1
+          fi
+          set +e
+          "$AIDL_PATH" >/dev/null 2>&1
+          AIDL_STATUS=$?
+          set -e
+          if [ "$AIDL_STATUS" -ne 1 ]; then
+            echo "::error::AIDL exists but failed the same executable check Buildozer performs (exit $AIDL_STATUS)."
+            exit 1
+          fi
+          echo "AIDL preflight passed: $AIDL_PATH"
 
           NDK_DIR="$SDK_DIR/ndk/28.2.13676358"
           if [ ! -f "$NDK_DIR/source.properties" ] \
