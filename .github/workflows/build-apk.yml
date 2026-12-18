@@ -5,6 +5,22 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+env:
+  # buildozer.spec sets no android.sdk_path / android.ndk_path, so buildozer
+  # uses these default locations under $HOME. Everything below must match them.
+  PLATFORM_DIR: /home/runner/.buildozer/android/platform
+  ANDROID_SDK_ROOT: /home/runner/.buildozer/android/platform/android-sdk
+  ANDROID_HOME: /home/runner/.buildozer/android/platform/android-sdk
+  CMDLINE_TOOLS_ZIP: commandlinetools-linux-15859902_latest.zip
+  CMDLINE_TOOLS_SHA256: 4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583
+  NDK_PACKAGE: ndk;28.2.13676358
+  # python-for-android's RECOMMENDED_NDK_VERSION is 28c, and buildozer looks for
+  # $PLATFORM_DIR/android-ndk-r<version>.
+  NDK_DIR_NAME: android-ndk-r28c
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -27,164 +43,112 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             autoconf automake autopoint build-essential ccache cmake gettext git \
-            lbzip2 libffi-dev libltdl-dev libssl-dev libtool \
-            openjdk-17-jdk patch pkg-config python3-pip python3-setuptools \
-            unzip zip zlib1g-dev curl wget
-
-      - name: Install buildozer
-        run: |
+            lbzip2 libffi-dev libltdl-dev libncurses-dev libssl-dev libtool \
+            patch pkg-config unzip zip zlib1g-dev
           python -m pip install --upgrade pip setuptools wheel
           python -m pip install "Cython<3.0" buildozer
+          python -V
+          buildozer --version
 
-      - name: Install Android SDK command line tools and NDK
+      - name: Install Android command line tools
         shell: bash
         run: |
           set -euo pipefail
+          sdk="$ANDROID_SDK_ROOT"
+          mkdir -p "$sdk/cmdline-tools"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          curl -fsSL --retry 3 --retry-delay 2 \
+            -o "$work/tools.zip" \
+            "https://dl.google.com/android/repository/$CMDLINE_TOOLS_ZIP"
+          echo "$CMDLINE_TOOLS_SHA256  $work/tools.zip" | sha256sum --check -
+          unzip -q "$work/tools.zip" -d "$work/unpacked"
+          rm -rf "$sdk/cmdline-tools/latest"
+          mv "$work/unpacked/cmdline-tools" "$sdk/cmdline-tools/latest"
+          chmod +x "$sdk/cmdline-tools/latest/bin/sdkmanager"
+          echo "$sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
 
-          PLATFORM_DIR="$HOME/.buildozer/android/platform"
-          SDK_DIR="$PLATFORM_DIR/android-sdk"
-          mkdir -p "$SDK_DIR"
+      - name: Install SDK packages and stable-package sdkmanager for buildozer
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_SDK_ROOT"
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
 
-          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
-          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
-          export ANDROID_SDK_ROOT="$SDK_DIR"
-          export ANDROID_HOME="$SDK_DIR"
-
-          echo "Using Java:"
-          java -version
-          javac -version
-
-          TOOLS_ZIP="commandlinetools-linux-15859902_latest.zip"
-          TOOLS_URL="https://dl.google.com/android/repository/$TOOLS_ZIP"
-          TOOLS_SHA256="4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583"
-
-          WORK_DIR="$(mktemp -d)"
-          trap 'rm -rf "$WORK_DIR"' EXIT
-
-          curl -fL --retry 3 --retry-delay 2 "$TOOLS_URL" -o "$WORK_DIR/$TOOLS_ZIP"
-          echo "$TOOLS_SHA256  $WORK_DIR/$TOOLS_ZIP" | sha256sum --check -
-
-          mkdir -p "$WORK_DIR/extracted"
-          unzip -q "$WORK_DIR/$TOOLS_ZIP" -d "$WORK_DIR/extracted"
-
-          # Support both archive layouts: cmdline-tools/bin or tools/bin.
-          SDKMANAGER_SOURCE="$(find "$WORK_DIR/extracted" -type f \
-            -path '*/bin/sdkmanager' -print -quit || true)"
-
-          if [ -z "$SDKMANAGER_SOURCE" ]; then
-            echo "::error::sdkmanager was not found in the downloaded archive."
-            find "$WORK_DIR/extracted" -maxdepth 5 -type f | head -n 80
-            exit 1
-          fi
-
-          TOOLS_ROOT="$(dirname "$(dirname "$SDKMANAGER_SOURCE")")"
-          rm -rf "$SDK_DIR/cmdline-tools/latest"
-          mkdir -p "$SDK_DIR/cmdline-tools/latest"
-          cp -a "$TOOLS_ROOT/." "$SDK_DIR/cmdline-tools/latest/"
-
-          SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -f "$SDKMANAGER" ]; then
-            echo "::error::Extracted sdkmanager is missing."
-            exit 1
-          fi
-          chmod +x "$SDKMANAGER"
-
-          # Buildozer 1.6.0 normalizes preview versions like 38.0.0-rc2
-          # to 38.0.0rc2, then searches a directory that does not exist.
-          # Hide preview Build Tools entries so it selects a stable release.
-          mkdir -p "$SDK_DIR/tools/bin"
-          rm -f "$SDK_DIR/tools/bin/sdkmanager"
-          cat > "$SDK_DIR/tools/bin/sdkmanager" <<'WRAPPER'
+          # buildozer 1.6.0 runs "<sdk>/tools/bin/sdkmanager" (hard-coded legacy
+          # path) and installs the highest build-tools version it finds in
+          # `--list`. Today that is a preview (38.0.0-rc2), which it rewrites to
+          # the non-existent package id "build-tools;38.0.0rc2", so the install
+          # fails. This wrapper hides preview entries from `--list` and passes
+          # every other call straight through.
+          mkdir -p "$sdk/tools/bin"
+          cat > "$sdk/tools/bin/sdkmanager" <<'WRAPPER'
           #!/usr/bin/env bash
           set -euo pipefail
-
-          SDK_ROOT="$ANDROID_SDK_ROOT"
-          if [ -z "$SDK_ROOT" ]; then
-            SDK_ROOT="$ANDROID_HOME"
-          fi
-          if [ -z "$SDK_ROOT" ]; then
-            echo "ANDROID_SDK_ROOT and ANDROID_HOME are both unset." >&2
-            exit 1
-          fi
-
-          ARGS=()
-          LIST_MODE=0
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          list_mode=0
           for arg in "$@"; do
-            # Safety fallback: Buildozer must not request a preview package id.
-            if [ "$arg" = "build-tools;38.0.0rc2" ] || [ "$arg" = "build-tools;38.0.0-rc2" ]; then
-              arg="build-tools;37.0.0"
-            fi
-            if [ "$arg" = "--list" ]; then
-              LIST_MODE=1
-            fi
-            ARGS+=("$arg")
+            case "$arg" in
+              --sdk_root=*) sdk_root="${arg#--sdk_root=}" ;;
+              --list) list_mode=1 ;;
+            esac
           done
-
-          REAL_SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          if [ "$LIST_MODE" -eq 1 ]; then
-            "$REAL_SDKMANAGER" "${ARGS[@]}" | awk '
-              $1 ~ /^build-tools;/ && $1 ~ /-(rc|beta|alpha)[0-9]*$/ { next }
-              { print }
-            '
+          real="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [ "$list_mode" -eq 1 ]; then
+            "$real" "$@" | grep -Ev '^[[:space:]]*build-tools;[^[:space:]]*-(rc|beta|alpha)' || true
           else
-            exec "$REAL_SDKMANAGER" "${ARGS[@]}"
+            exec "$real" "$@"
           fi
           WRAPPER
-          chmod +x "$SDK_DIR/tools/bin/sdkmanager"
+          chmod +x "$sdk/tools/bin/sdkmanager"
 
-          # Test the exact legacy path Buildozer will execute.
-          "$SDK_DIR/tools/bin/sdkmanager" --sdk_root="$SDK_DIR" --list \
-            > "$WORK_DIR/sdkmanager-list.txt"
-          if grep -Eq '^build-tools;[^ ]+-(rc|beta|alpha)' "$WORK_DIR/sdkmanager-list.txt"; then
-            echo "::error::Preview Build Tools packages were not filtered from Buildozer's package list."
+          "$sdkmanager" --sdk_root="$sdk" --licenses < <(yes) > /dev/null
+          "$sdkmanager" --sdk_root="$sdk" --install "platform-tools"
+
+          # Highest build-tools release that is not a preview, read through the
+          # same wrapper buildozer will use.
+          build_tools="$("$sdk/tools/bin/sdkmanager" --sdk_root="$sdk" --list \
+            | sed -n 's/^[[:space:]]*build-tools;\([^[:space:]|]*\).*/\1/p' \
+            | sort -V | tail -n 1)"
+          if [ -z "$build_tools" ]; then
+            echo "::error::No stable build-tools version in sdkmanager --list."
             exit 1
           fi
-          if ! grep -q '^build-tools;37\.0\.0[[:space:]]' "$WORK_DIR/sdkmanager-list.txt"; then
-            echo "::error::Stable Build Tools 37.0.0 is not present in the SDK package list."
+          echo "Installing build-tools;$build_tools"
+          "$sdkmanager" --sdk_root="$sdk" --install "build-tools;$build_tools"
+
+          # Pre-flight the two checks buildozer makes, so a mismatch fails here
+          # with a readable message instead of deep inside buildozer.
+          if ! "$sdk/tools/bin/sdkmanager" --sdk_root="$sdk" --list \
+              | grep -qF "build-tools;$build_tools "; then
+            echo "::error::build-tools;$build_tools is missing from the list buildozer reads."
             exit 1
           fi
-          echo "Buildozer-compatible sdkmanager path and stable package filtering passed."
-
-          "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses < <(yes)
-          "$SDKMANAGER" --sdk_root="$SDK_DIR" --install \
-            "platform-tools" \
-            "ndk;28.2.13676358" \
-            "build-tools;37.0.0"
-
-          # Verify AIDL at the exact path Buildozer 1.6.0 will calculate.
-          AIDL_PATH="$SDK_DIR/build-tools/37.0.0/aidl"
-          if [ ! -x "$AIDL_PATH" ]; then
-            echo "::error::AIDL is missing from stable Build Tools 37.0.0."
-            find "$SDK_DIR/build-tools" -maxdepth 3 -type f -name aidl -print || true
+          aidl="$sdk/build-tools/$build_tools/aidl"
+          if [ ! -x "$aidl" ]; then
+            echo "::error::aidl is missing from build-tools $build_tools."
             exit 1
           fi
           set +e
-          "$AIDL_PATH" >/dev/null 2>&1
-          AIDL_STATUS=$?
+          "$aidl" > /dev/null 2>&1
+          aidl_status=$?
           set -e
-          if [ "$AIDL_STATUS" -ne 1 ]; then
-            echo "::error::AIDL exists but failed the same executable check Buildozer performs (exit $AIDL_STATUS)."
+          if [ "$aidl_status" -ne 1 ]; then
+            echo "::error::aidl in build-tools $build_tools is not runnable (exit $aidl_status)."
             exit 1
           fi
-          echo "AIDL preflight passed: $AIDL_PATH"
+          echo "Build Tools preflight passed: build-tools;$build_tools"
 
-          NDK_DIR="$SDK_DIR/ndk/28.2.13676358"
-          if [ ! -f "$NDK_DIR/source.properties" ] \
-            || ! grep -Fq 'Pkg.Revision = 28.2.13676358' "$NDK_DIR/source.properties"; then
-            echo "::error::NDK r28c was not installed correctly."
+          "$sdkmanager" --sdk_root="$sdk" --install "$NDK_PACKAGE"
+          ndk_dir="$sdk/ndk/${NDK_PACKAGE#ndk;}"
+          if ! grep -Fq "Pkg.Revision = ${NDK_PACKAGE#ndk;}" "$ndk_dir/source.properties"; then
+            echo "::error::$NDK_PACKAGE did not install correctly."
             exit 1
           fi
-
-          NDK_LINK="$PLATFORM_DIR/android-ndk-r28c"
-          rm -rf "$NDK_LINK"
-          ln -s "$NDK_DIR" "$NDK_LINK"
-          echo "ANDROID_NDK_HOME=$NDK_LINK" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_ROOT=$NDK_LINK" >> "$GITHUB_ENV"
-          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
-
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
-          echo "sdkmanager=$SDKMANAGER"
-          echo "NDK=$(grep -F 'Pkg.Revision' "$NDK_DIR/source.properties")"
+          mkdir -p "$PLATFORM_DIR"
+          ln -sfn "$ndk_dir" "$PLATFORM_DIR/$NDK_DIR_NAME"
+          ls -l "$PLATFORM_DIR/$NDK_DIR_NAME"
+          echo "Android SDK ready at $sdk"
 
       - name: Build APK
         run: |
@@ -198,6 +162,7 @@ jobs:
             exit 1
           fi
           ls -lh bin/*.apk
+          sha256sum bin/*.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
