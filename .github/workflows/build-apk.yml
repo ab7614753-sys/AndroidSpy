@@ -151,7 +151,35 @@ jobs:
           echo "Android SDK ready at $sdk"
 
       - name: Build APK
+        shell: bash
         run: |
+          set -euo pipefail
+
+          # buildozer clones kivy/python-for-android (master) itself, and it
+          # keeps an existing clone whose origin and branch already match. So
+          # clone it here first, because p4a has one bug we must work around:
+          # it uses a single venv for both architectures and runs
+          # `python -m venv venv` over that same venv for the second one. That
+          # reinstalls the hostpython's bundled pip on top of the pip the first
+          # architecture already upgraded, leaving a half-old, half-new pip
+          # that cannot import itself:
+          #   ImportError: cannot import name 'capture_logging'
+          #   from 'pip._internal.utils.logging'
+          # Upstream dropped this venv stage altogether in its develop branch.
+          # Recreating the venv cleanly for each architecture is the same fix,
+          # one line, and loses nothing: the modules are installed with
+          # --target into each architecture's own site-packages.
+          p4a_dir="$PWD/.buildozer/android/platform/python-for-android"
+          mkdir -p "$(dirname "$p4a_dir")"
+          git clone --branch master --single-branch \
+            https://github.com/kivy/python-for-android.git "$p4a_dir"
+          build_py="$p4a_dir/pythonforandroid/build.py"
+          sed -i "s/'-m', 'venv', 'venv')/'-m', 'venv', '--clear', 'venv')/" "$build_py"
+          if ! grep -qF "'-m', 'venv', '--clear', 'venv')" "$build_py"; then
+            echo "::error::python-for-android build.py changed; the per-architecture venv workaround no longer applies."
+            exit 1
+          fi
+
           buildozer -v android debug
 
       - name: Verify APK
