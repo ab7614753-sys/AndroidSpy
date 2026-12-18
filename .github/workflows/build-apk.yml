@@ -105,7 +105,16 @@ jobs:
             echo "ANDROID_SDK_ROOT and ANDROID_HOME are both unset." >&2
             exit 1
           fi
-          exec "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "$@"
+          # Buildozer/p4a drops the hyphen before rc in this package id.
+          # Android's repository uses the canonical form with the hyphen.
+          ARGS=()
+          for arg in "$@"; do
+            if [ "$arg" = "build-tools;38.0.0rc2" ]; then
+              arg="build-tools;38.0.0-rc2"
+            fi
+            ARGS+=("$arg")
+          done
+          exec "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "\${ARGS[@]}"
           WRAPPER
           chmod +x "$SDK_DIR/tools/bin/sdkmanager"
 
@@ -117,7 +126,8 @@ jobs:
           "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses < <(yes)
           "$SDKMANAGER" --sdk_root="$SDK_DIR" --install \
             "platform-tools" \
-            "ndk;28.2.13676358"
+            "ndk;28.2.13676358" \
+            "build-tools;38.0.0-rc2"
 
           NDK_DIR="$SDK_DIR/ndk/28.2.13676358"
           if [ ! -f "$NDK_DIR/source.properties" ] \
