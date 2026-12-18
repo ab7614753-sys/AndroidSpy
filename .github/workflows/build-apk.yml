@@ -35,43 +35,36 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Use Buildozer's standard global SDK location so it reuses these tools.
           PLATFORM_DIR="$HOME/.buildozer/android/platform"
           SDK_DIR="$PLATFORM_DIR/android-sdk"
           mkdir -p "$SDK_DIR"
 
-          # Export the same SDK root to every following GitHub Actions step.
+          # Make the SDK root available to subsequent Actions steps.
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           export ANDROID_SDK_ROOT="$SDK_DIR"
           export ANDROID_HOME="$SDK_DIR"
 
-          # Resolve the current official Linux command-line tools archive.
-          TOOLS_ZIP="$(curl -fsSL https://developer.android.com/studio \
-            | grep -oE 'commandlinetools-linux-[0-9]+_latest\.zip' \
-            | head -n 1 || true)"
-
-          if [ -z "$TOOLS_ZIP" ]; then
-            echo "::error::Could not determine the official Android command-line tools download."
-            exit 1
-          fi
+          # Pin Google's official Linux command-line tools archive and verify it.
+          TOOLS_ZIP="commandlinetools-linux-15859902_latest.zip"
+          TOOLS_URL="https://dl.google.com/android/repository/$TOOLS_ZIP"
+          TOOLS_SHA256="4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583"
 
           WORK_DIR="$(mktemp -d)"
           trap 'rm -rf "$WORK_DIR"' EXIT
 
-          curl -fL "https://dl.google.com/android/repository/$TOOLS_ZIP" \
-            -o "$WORK_DIR/$TOOLS_ZIP"
+          curl -fL --retry 3 --retry-delay 2 "$TOOLS_URL" -o "$WORK_DIR/$TOOLS_ZIP"
+          echo "$TOOLS_SHA256  $WORK_DIR/$TOOLS_ZIP" | sha256sum --check -
+
           mkdir -p "$WORK_DIR/extracted"
           unzip -q "$WORK_DIR/$TOOLS_ZIP" -d "$WORK_DIR/extracted"
 
-          # Handle both archive layouts:
-          #   cmdline-tools/bin/sdkmanager
-          #   tools/bin/sdkmanager
+          # Support both archive layouts: cmdline-tools/bin or tools/bin.
           SDKMANAGER_SOURCE="$(find "$WORK_DIR/extracted" -type f \
             -path '*/bin/sdkmanager' -print -quit || true)"
 
           if [ -z "$SDKMANAGER_SOURCE" ]; then
-            echo "::error::sdkmanager was not found in the downloaded archive."
+            echo "::error::sdkmanager was not found in the downloaded command-line tools archive."
             find "$WORK_DIR/extracted" -maxdepth 5 -type f | head -n 80
             exit 1
           fi
@@ -83,33 +76,33 @@ jobs:
 
           SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
-            echo "::error::The extracted sdkmanager is not executable."
+            chmod +x "$SDKMANAGER"
+          fi
+          if [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager is missing or not executable after extraction."
             exit 1
           fi
 
-          # Buildozer currently looks for tools/bin/sdkmanager.
-          # This compatibility link points that legacy path to the extracted tools.
+          # Compatibility path used by some Buildozer Android toolchain versions.
           mkdir -p "$SDK_DIR/tools"
           rm -rf "$SDK_DIR/tools/bin"
           ln -s "$SDK_DIR/cmdline-tools/latest/bin" "$SDK_DIR/tools/bin"
 
-          SDKMANAGER="$SDK_DIR/tools/bin/sdkmanager"
-
-          # Accept licenses and install a valid NDK package revision.
+          # Accept SDK licenses and install platform tools plus Buildozer's NDK r28c.
           "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses < <(yes)
           "$SDKMANAGER" --sdk_root="$SDK_DIR" --install \
             "platform-tools" \
             "ndk;28.2.13676358"
 
-          # Buildozer keeps its NDK under android/platform/android-ndk-r28c.
-          # Reuse the SDK Manager installation instead of downloading a second copy.
+          # Buildozer's default NDK release tag is r28c.
           NDK_DIR="$SDK_DIR/ndk/28.2.13676358"
           if [ ! -f "$NDK_DIR/source.properties" ] \
             || ! grep -Fq 'Pkg.Revision = 28.2.13676358' "$NDK_DIR/source.properties"; then
-            echo "::error::NDK 28.2.13676358 was not installed correctly."
+            echo "::error::NDK r28c was not installed correctly."
             exit 1
           fi
 
+          # Expose the installed NDK at Buildozer's expected directory.
           NDK_LINK="$PLATFORM_DIR/android-ndk-r28c"
           rm -rf "$NDK_LINK"
           ln -s "$NDK_DIR" "$NDK_LINK"
@@ -117,9 +110,9 @@ jobs:
           echo "ANDROID_NDK_ROOT=$NDK_LINK" >> "$GITHUB_ENV"
           echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
 
-          echo "Android SDK root: $ANDROID_SDK_ROOT"
-          echo "sdkmanager: $SDKMANAGER"
-          echo "NDK: $(grep -F 'Pkg.Revision' "$NDK_DIR/source.properties")"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          echo "sdkmanager=$SDKMANAGER"
+          echo "NDK=$(grep -F 'Pkg.Revision' "$NDK_DIR/source.properties")"
 
       - name: Build APK
         run: |
